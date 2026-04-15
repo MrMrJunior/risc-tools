@@ -13,14 +13,20 @@ _LAST_SOURCE_BY_NODE = {}
 
 
 def _has_knob(node, knob_name: str) -> bool:
-    return node.knob(knob_name) is not None
+    try:
+        return node.knob(knob_name) is not None
+    except Exception:
+        return False
 
 
 def _read_knob_text(knob) -> str:
     try:
         value = knob.evaluate()
     except Exception:
-        value = knob.value()
+        try:
+            value = knob.value()
+        except Exception:
+            value = None
     return "" if value is None else str(value)
 
 
@@ -51,7 +57,10 @@ def _filter_matches(source_text: str, filter_text: str) -> bool:
 
 
 def _find_upstream_file_path(node) -> str:
-    upstream = node.input(0)
+    try:
+        upstream = node.input(0)
+    except Exception:
+        return ""
     queue = [upstream] if upstream is not None else []
     visited = set()
 
@@ -60,19 +69,33 @@ def _find_upstream_file_path(node) -> str:
         if current is None:
             continue
 
-        full_name = current.fullName()
+        try:
+            full_name = current.fullName()
+        except Exception:
+            continue
         if full_name in visited:
             continue
         visited.add(full_name)
 
-        file_knob = current.knob("file")
+        try:
+            file_knob = current.knob("file")
+        except Exception:
+            file_knob = None
         if file_knob is not None:
             value = _read_knob_text(file_knob).strip()
             if value:
                 return value
 
-        for index in range(current.inputs()):
-            queue.append(current.input(index))
+        try:
+            input_count = current.inputs()
+        except Exception:
+            input_count = 0
+
+        for index in range(input_count):
+            try:
+                queue.append(current.input(index))
+            except Exception:
+                continue
 
     return ""
 
@@ -119,7 +142,10 @@ def refresh_current() -> None:
 def _iter_filter_switch_nodes():
     nuke = require_nuke()
     for node in nuke.allNodes(recurseGroups=True):
-        if node.Class() != "Group":
+        try:
+            if node.Class() != "Group":
+                continue
+        except Exception:
             continue
         if _has_knob(node, _MARKER_KNOB):
             yield node
@@ -127,19 +153,28 @@ def _iter_filter_switch_nodes():
 
 def refresh_all_nodes() -> None:
     for node in _iter_filter_switch_nodes():
-        refresh_node(node)
+        try:
+            refresh_node(node)
+        except Exception:
+            continue
 
 
 def _refresh_if_source_changed() -> None:
     live_names = set()
     for node in _iter_filter_switch_nodes():
-        node_name = node.fullName()
+        try:
+            node_name = node.fullName()
+        except Exception:
+            continue
         live_names.add(node_name)
 
-        source_text = _resolve_source_text(node)
-        if _LAST_SOURCE_BY_NODE.get(node_name) != source_text:
-            _LAST_SOURCE_BY_NODE[node_name] = source_text
-            refresh_node(node)
+        try:
+            source_text = _resolve_source_text(node)
+            if _LAST_SOURCE_BY_NODE.get(node_name) != source_text:
+                _LAST_SOURCE_BY_NODE[node_name] = source_text
+                refresh_node(node)
+        except Exception:
+            continue
 
     stale = [name for name in _LAST_SOURCE_BY_NODE if name not in live_names]
     for name in stale:
@@ -193,8 +228,16 @@ def on_knob_changed() -> None:
     if not _has_knob(node, _MARKER_KNOB):
         return
 
-    if knob.name() in _TRIGGER_KNOBS:
-        refresh_node(node)
+    try:
+        knob_name = knob.name()
+    except Exception:
+        return
+
+    if knob_name in _TRIGGER_KNOBS:
+        try:
+            refresh_node(node)
+        except Exception:
+            return
 
 
 def _on_global_knob_changed() -> None:
@@ -204,7 +247,10 @@ def _on_global_knob_changed() -> None:
     if node is None or knob is None:
         return
 
-    if knob.name() != "file":
+    try:
+        if knob.name() != "file":
+            return
+    except Exception:
         return
 
     refresh_all_nodes()
