@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 import re
 from typing import Callable
 
 
 FilenameBuilder = Callable[[dict[str, str]], str]
+SourcePathBuilder = Callable[[Path, dict[str, str]], Path | None]
 
 
 @dataclass(frozen=True)
@@ -16,11 +18,18 @@ class OutputDefinition:
 
 
 @dataclass(frozen=True)
+class AuxiliaryReadDefinition:
+    node_name: str
+    source_path_builder: SourcePathBuilder
+
+
+@dataclass(frozen=True)
 class RuleDefinition:
     name: str
     pattern: re.Pattern[str]
     read_node: str
     outputs: tuple[OutputDefinition, ...]
+    auxiliary_reads: tuple[AuxiliaryReadDefinition, ...] = ()
 
     def match(self, stem: str):
         return self.pattern.fullmatch(stem)
@@ -34,9 +43,16 @@ class ResolvedOutput:
 
 
 @dataclass(frozen=True)
+class ResolvedReadAssignment:
+    node_name: str
+    source_file: Path
+
+
+@dataclass(frozen=True)
 class ResolvedJob:
     rule_name: str
-    read_node: str
+    primary_read_node: str
+    read_assignments: tuple[ResolvedReadAssignment, ...]
     outputs: tuple[ResolvedOutput, ...]
     tokens: dict[str, str]
 
@@ -47,13 +63,30 @@ class ExportProfile:
     description: str
     rules: tuple[RuleDefinition, ...]
 
-    def resolve_source(self, stem: str) -> ResolvedJob | None:
+    def resolve_source(self, source_file: Path) -> ResolvedJob | None:
+        stem = source_file.stem
         for rule in self.rules:
             match = rule.match(stem)
             if match is None:
                 continue
 
             tokens = dict(match.groupdict())
+            read_assignments = [
+                ResolvedReadAssignment(
+                    node_name=rule.read_node,
+                    source_file=source_file,
+                )
+            ]
+            for auxiliary_read in rule.auxiliary_reads:
+                resolved_path = auxiliary_read.source_path_builder(source_file, tokens)
+                if resolved_path is None:
+                    continue
+                read_assignments.append(
+                    ResolvedReadAssignment(
+                        node_name=auxiliary_read.node_name,
+                        source_file=resolved_path,
+                    )
+                )
             outputs = tuple(
                 ResolvedOutput(
                     write_node=output.write_node,
@@ -64,14 +97,22 @@ class ExportProfile:
             )
             return ResolvedJob(
                 rule_name=rule.name,
-                read_node=rule.read_node,
+                primary_read_node=rule.read_node,
+                read_assignments=tuple(read_assignments),
                 outputs=outputs,
                 tokens=tokens,
             )
         return None
 
     def read_node_names(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(rule.read_node for rule in self.rules))
+        names: list[str] = []
+        for rule in self.rules:
+            if rule.read_node not in names:
+                names.append(rule.read_node)
+            for auxiliary_read in rule.auxiliary_reads:
+                if auxiliary_read.node_name not in names:
+                    names.append(auxiliary_read.node_name)
+        return tuple(names)
 
     def write_node_names(self) -> tuple[str, ...]:
         names: list[str] = []
@@ -89,7 +130,11 @@ def _normalize_switch_variant(variant: str) -> str:
 
 
 def _build_background_name(tokens: dict[str, str]) -> str:
-    return "{0}_Background".format(tokens["prefix"])
+    background_name = "{0}_Background".format(tokens["prefix"])
+    variant = (tokens.get("background_variant") or "").strip()
+    if variant:
+        return "{0}_{1}".format(background_name, variant)
+    return background_name
 
 
 def _build_plate_name(tokens: dict[str, str]) -> str:
@@ -117,13 +162,42 @@ def _build_reflection_name(tokens: dict[str, str]) -> str:
     return "{0}_reflection".format(_build_switch_name(tokens))
 
 
+def _build_switch_alpha_fix_path(source_file: Path, tokens: dict[str, str]) -> Path:
+    variant = tokens["variant"]
+    if ("dial" not in variant.lower()) and ("knob" not in variant.lower()):
+        return source_file
+
+    target_finish = "AntiqueBronze"
+    if tokens["finish"].lower() == target_finish.lower():
+        return source_file
+
+    stem = "{0}_SMCPos{1}_{2}_{3}Switch".format(
+        tokens["prefix"],
+        tokens["pos"],
+        variant,
+        target_finish,
+    )
+    target_file = source_file.with_name("{0}{1}".format(stem, source_file.suffix))
+
+    current_finish_dir = "{0}Switch".format(tokens["finish"])
+    target_finish_dir = "{0}Switch".format(target_finish)
+    parent = source_file.parent
+    if parent.name.lower() == current_finish_dir.lower():
+        target_file = parent.with_name(target_finish_dir) / target_file.name
+
+    return target_file
+
+
 SWITCH_CONFIGURATOR_PROFILE = ExportProfile(
     name="switch_configurator",
     description="Profile-driven multi-output exporter for switch configurator EXRs.",
     rules=(
         RuleDefinition(
             name="background",
-            pattern=re.compile(r"^(?P<prefix>.+)_Background$", re.IGNORECASE),
+            pattern=re.compile(
+                r"^(?P<prefix>.+?)_Background(?:_(?P<background_variant>.+))?$",
+                re.IGNORECASE,
+            ),
             read_node="SRC_BACKGROUND",
             outputs=(
                 OutputDefinition(
@@ -155,6 +229,12 @@ SWITCH_CONFIGURATOR_PROFILE = ExportProfile(
                 re.IGNORECASE,
             ),
             read_node="SRC_SWITCH",
+            auxiliary_reads=(
+                AuxiliaryReadDefinition(
+                    node_name="SRC_SWITCH_ALPHA_FIX",
+                    source_path_builder=_build_switch_alpha_fix_path,
+                ),
+            ),
             outputs=(
                 OutputDefinition(
                     write_node="OUT_SWITCH",

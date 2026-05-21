@@ -99,21 +99,28 @@ def configure_write_nodes(profile, nodes: dict[str, object], file_ext: str) -> N
 
 
 def prepare_read_node(read_node, source_file: Path) -> None:
+    if not source_file.exists():
+        raise FileNotFoundError("Source EXR not found: {0}".format(source_file))
+
     read_node["file"].setValue(as_nuke_path(source_file))
     reload_knob = read_node.knob("reload")
     if reload_knob is not None:
         reload_knob.execute()
 
 
+def prepare_read_assignments(job, nodes: dict[str, object]) -> None:
+    for read_assignment in job.read_assignments:
+        read_node = nodes[read_assignment.node_name]
+        prepare_read_node(read_node, read_assignment.source_file)
+
+
 def render_write(
     read_node,
     write_node,
-    source_file: Path,
     output_file: Path,
     frame_mode: str,
     frame_override: int | None,
 ) -> None:
-    prepare_read_node(read_node, source_file)
     write_node["file"].setValue(as_nuke_path(output_file))
     refresh_filter_switches()
 
@@ -199,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     outputs_skipped = 0
 
     for index, source_file in enumerate(files, start=1):
-        job = profile.resolve_source(source_file.stem)
+        job = profile.resolve_source(source_file)
         if job is None:
             files_unmatched += 1
             nuke.tprint("[unmatched {0}/{1}] {2}".format(index, total_files, source_file))
@@ -207,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             continue
 
-        read_node = nodes[job.read_node]
+        read_node = nodes[job.primary_read_node]
         pending_outputs = []
 
         for resolved_output in job.outputs:
@@ -237,12 +244,12 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         try:
+            prepare_read_assignments(job, nodes)
             for resolved_output, output_file in pending_outputs:
                 write_node = nodes[resolved_output.write_node]
                 render_write(
                     read_node,
                     write_node,
-                    source_file,
                     output_file,
                     frame_mode=args.frame_mode,
                     frame_override=args.frame,
